@@ -92,5 +92,153 @@ describe('ArticleService', () => {
       expect(userRepository.findOne).toHaveBeenCalledWith({ username: 'known-user' });
       expect(qb.andWhere).toHaveBeenCalledWith('article.authorId = :id', { id: 42 });
     });
+
+    it('returns favorited articles and filters by article.id IN (:ids) with favorites relation loaded', async () => {
+      const articleA = new ArticleEntity();
+      articleA.id = 101;
+      articleA.slug = 'article-a';
+      articleA.title = 'Article A';
+
+      const articleB = new ArticleEntity();
+      articleB.id = 102;
+      articleB.slug = 'article-b';
+      articleB.title = 'Article B';
+
+      userRepository.findOne.mockResolvedValue({
+        id: 1,
+        username: 'u',
+        favorites: [articleA, articleB],
+      });
+      qb.getCount.mockResolvedValue(2);
+      qb.getMany.mockResolvedValue([articleA, articleB]);
+
+      const result = await articleService.findAll({ favorited: 'u' });
+
+      expect(userRepository.findOne).toHaveBeenCalledWith({
+        where: { username: 'u' },
+        relations: ['favorites'],
+      });
+      expect(qb.andWhere).toHaveBeenCalledWith('article.id IN (:ids)', { ids: [101, 102] });
+      expect(result).toEqual({ articles: [articleA, articleB], articlesCount: 2 });
+    });
+
+    it('excludes articles authored by the user that are not favorited', async () => {
+      const favoritedArticle = Object.assign(new ArticleEntity(), {
+        id: 10,
+        slug: 'favorited-by-u',
+        title: 'Favorited by u',
+        author: Object.assign(new UserEntity(), { id: 99, username: 'other' }),
+      });
+      const authoredNotFavorited = Object.assign(new ArticleEntity(), {
+        id: 20,
+        slug: 'authored-by-u',
+        title: 'Authored by u',
+        author: Object.assign(new UserEntity(), { id: 10, username: 'u' }),
+      });
+      const allArticles = [favoritedArticle, authoredNotFavorited];
+
+      let filtered = [...allArticles];
+      qb.andWhere.mockImplementation((clause: string, params: { ids?: number[] }) => {
+        if (clause === 'article.id IN (:ids)' && params && params.ids) {
+          filtered = filtered.filter(a => params.ids.includes(a.id));
+        } else if (clause === 'article.authorId IN (:ids)' && params && params.ids) {
+          filtered = filtered.filter(a => a.author && params.ids.includes(a.author.id));
+        }
+        return qb;
+      });
+      qb.getCount.mockImplementation(async () => filtered.length);
+      qb.getMany.mockImplementation(async () => filtered);
+
+      userRepository.findOne.mockResolvedValue({
+        id: 10,
+        username: 'u',
+        favorites: [favoritedArticle],
+      });
+
+      const result = await articleService.findAll({ favorited: 'u' });
+
+      expect(userRepository.findOne).toHaveBeenCalledWith({
+        where: { username: 'u' },
+        relations: ['favorites'],
+      });
+      expect(qb.andWhere).toHaveBeenCalledWith('article.id IN (:ids)', { ids: [10] });
+      expect(qb.andWhere).not.toHaveBeenCalledWith('article.authorId IN (:ids)', expect.anything());
+      expect(result).toEqual({ articles: [favoritedArticle], articlesCount: 1 });
+      expect(result.articles).not.toContain(authoredNotFavorited);
+    });
+
+    it('returns an empty list and articlesCount 0 without throwing when favorited user is unknown', async () => {
+      userRepository.findOne.mockResolvedValue(undefined);
+
+      const result = await articleService.findAll({ favorited: 'unknown-user' });
+
+      expect(userRepository.findOne).toHaveBeenCalledWith({
+        where: { username: 'unknown-user' },
+        relations: ['favorites'],
+      });
+      expect(result).toEqual({ articles: [], articlesCount: 0 });
+      expect(qb.andWhere).not.toHaveBeenCalled();
+      expect(qb.getCount).not.toHaveBeenCalled();
+      expect(qb.getMany).not.toHaveBeenCalled();
+    });
+
+    it('returns an empty list and articlesCount 0 when favorited user has no favorites', async () => {
+      userRepository.findOne.mockResolvedValue({
+        id: 2,
+        username: 'no-favs',
+        favorites: [],
+      });
+
+      const result = await articleService.findAll({ favorited: 'no-favs' });
+
+      expect(userRepository.findOne).toHaveBeenCalledWith({
+        where: { username: 'no-favs' },
+        relations: ['favorites'],
+      });
+      expect(result).toEqual({ articles: [], articlesCount: 0 });
+      expect(qb.andWhere).not.toHaveBeenCalled();
+      expect(qb.getCount).not.toHaveBeenCalled();
+      expect(qb.getMany).not.toHaveBeenCalled();
+    });
+
+    it('applies all filters and pagination when favorited is combined with tag, author, limit, and offset', async () => {
+      const articleA = Object.assign(new ArticleEntity(), {
+        id: 101,
+        slug: 'article-a',
+        title: 'Article A',
+      });
+      const articleB = Object.assign(new ArticleEntity(), {
+        id: 102,
+        slug: 'article-b',
+        title: 'Article B',
+      });
+
+      userRepository.findOne
+        .mockResolvedValueOnce({ id: 7, username: 'alice' })
+        .mockResolvedValueOnce({ id: 8, username: 'bob', favorites: [articleA, articleB] });
+      qb.getCount.mockResolvedValue(2);
+      qb.getMany.mockResolvedValue([articleB]);
+
+      const result = await articleService.findAll({
+        tag: 'nestjs',
+        author: 'alice',
+        favorited: 'bob',
+        limit: 1,
+        offset: 1,
+      });
+
+      expect(userRepository.findOne).toHaveBeenNthCalledWith(1, { username: 'alice' });
+      expect(userRepository.findOne).toHaveBeenNthCalledWith(2, {
+        where: { username: 'bob' },
+        relations: ['favorites'],
+      });
+      expect(qb.andWhere).toHaveBeenCalledWith('article.tagList LIKE :tag', { tag: '%nestjs%' });
+      expect(qb.andWhere).toHaveBeenCalledWith('article.authorId = :id', { id: 7 });
+      expect(qb.andWhere).toHaveBeenCalledWith('article.id IN (:ids)', { ids: [101, 102] });
+      expect(qb.orderBy).toHaveBeenCalledWith('article.created', 'DESC');
+      expect(qb.limit).toHaveBeenCalledWith(1);
+      expect(qb.offset).toHaveBeenCalledWith(1);
+      expect(result).toEqual({ articles: [articleB], articlesCount: 2 });
+    });
   });
 });

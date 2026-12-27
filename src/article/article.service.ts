@@ -44,9 +44,15 @@ export class ArticleService {
     }
 
     if ('favorited' in query) {
-      const author = await this.userRepository.findOne({username: query.favorited});
-      const ids = author.favorites.map(el => el.id);
-      qb.andWhere("article.authorId IN (:ids)", { ids });
+      const user = await this.userRepository.findOne({ where: { username: query.favorited }, relations: ['favorites'] });
+      if (!user) {
+        return { articles: [], articlesCount: 0 };
+      }
+      if (!user.favorites || user.favorites.length === 0) {
+        return { articles: [], articlesCount: 0 };
+      }
+      const ids = user.favorites.map(el => el.id);
+      qb.andWhere("article.id IN (:ids)", { ids });
     }
 
     qb.orderBy('article.created', 'DESC');
