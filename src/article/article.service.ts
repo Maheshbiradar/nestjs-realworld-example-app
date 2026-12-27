@@ -37,6 +37,9 @@ export class ArticleService {
 
     if ('author' in query) {
       const author = await this.userRepository.findOne({username: query.author});
+      if (!author) {
+        return {articles: [], articlesCount: 0};
+      }
       qb.andWhere("article.authorId = :id", { id: author.id });
     }
 
