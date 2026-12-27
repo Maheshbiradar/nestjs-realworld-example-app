@@ -25,7 +25,7 @@ export class ArticleService {
 
   async findAll(query): Promise<ArticlesRO> {
 
-    const qb = await getRepository(ArticleEntity)
+    const qb = await this.articleRepository
       .createQueryBuilder('article')
       .leftJoinAndSelect('article.author', 'author');
 
@@ -36,7 +36,12 @@ export class ArticleService {
     }
 
     if ('author' in query) {
-      const author = await this.userRepository.findOne({username: query.author});
+      const author = query.author
+        ? await this.userRepository.findOne({username: query.author})
+        : null;
+      if (!author) {
+        return {articles: [], articlesCount: 0};
+      }
       qb.andWhere("article.authorId = :id", { id: author.id });
     }
 
